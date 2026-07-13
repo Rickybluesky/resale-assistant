@@ -69,8 +69,11 @@
     display: inline-block; font-size: 10.5px; font-weight: 700;
     padding: 2px 8px; border-radius: 10px; color: #fff; vertical-align: middle;
   }
-  .badge.sh  { background: var(--sh-blue); }
-  .badge.aka { background: var(--aka-red); }
+  /* チーム色はJSからインラインで指定（チーム追加に対応） */
+  .team-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; }
+  .team-add { display: flex; gap: 6px; }
+  .team-add input[type=text] { flex: 1; padding: 10px; border: 1.5px solid var(--border); border-radius: 8px; font-size: 14px; min-width: 0; }
+  .team-add input[type=color] { width: 46px; height: 42px; border: 1.5px solid var(--border); border-radius: 8px; padding: 2px; background: #fff; flex-shrink: 0; }
 
   /* ===== matrix ===== */
   .matrix-head, .matrix-row {
@@ -112,7 +115,6 @@
   .game { border-top: 1px solid var(--border); padding: 10px 0; }
   .game:first-of-type { border-top: none; }
   .game .g-date { font-size: 12px; font-weight: 700; color: var(--sh-blue); }
-  .game.aka-game .g-date { color: var(--aka-red); }
   .game .g-event { font-size: 14px; font-weight: 600; margin: 2px 0; }
   .game .g-action { font-size: 12px; color: #555; line-height: 1.5; }
   .game .g-btns { margin-top: 6px; display: flex; gap: 8px; }
@@ -143,7 +145,6 @@
     padding: 10px; border-radius: 8px; font-size: 13.5px; font-weight: 700; cursor: pointer;
   }
   .copy-btn.copied { background: var(--green); }
-  .copy-btn.aka { background: var(--aka-red); }
   .toggle-used {
     background: #fff; border: 1.5px solid var(--border); color: #555;
     padding: 10px 12px; border-radius: 8px; font-size: 12px; cursor: pointer;
@@ -241,10 +242,7 @@
     <div id="matrixRows"></div>
     <div class="add-form">
       <input type="text" id="newPlayer" placeholder="選手名を追加">
-      <select id="newTeam">
-        <option value="sh">シーホース</option>
-        <option value="aka">暁</option>
-      </select>
+      <select id="newTeam"></select>
       <button class="btn-primary" onclick="addPlayer()">追加</button>
     </div>
     <div class="legend">
@@ -253,6 +251,21 @@
       <span><i style="background:var(--green)"></i>公開済</span>
       <span>← タップで切替</span>
     </div>
+  </div>
+  <div class="card">
+    <details>
+      <summary>チーム管理（追加・削除）</summary>
+      <div class="d-body">
+        <div id="teamList" style="margin-bottom:10px"></div>
+        <div class="team-add">
+          <input type="text" id="newTeamName" placeholder="チーム名">
+          <input type="text" id="newTeamShort" placeholder="略称" maxlength="3" style="flex:none;width:70px">
+          <input type="color" id="newTeamColor" value="#1a9e4b">
+        </div>
+        <button class="btn-primary" style="width:100%;margin-top:8px" onclick="addTeam()">チームを追加</button>
+        <p class="hint">略称（2〜3文字）がバッジに、色がバッジ・試合・コピーボタンに使われます。追加したチームは選手・試合予定のチーム選択に出ます。</p>
+      </div>
+    </details>
   </div>
 </section>
 
@@ -267,9 +280,7 @@
     <input type="text" id="gDate" placeholder="日程（例: 8/8-8/9）">
     <input type="text" id="gEvent" placeholder="イベント（例: 日本生命カップ vsモンゴル）">
     <textarea id="gAction" rows="2" placeholder="アクション（例: 暁ジャパン曲 初公開）"></textarea>
-    <label style="font-size:13px;display:block;margin-bottom:8px">
-      <input type="checkbox" id="gAka"> 暁ジャパン関連（赤表示）
-    </label>
+    <select id="gTeam" style="width:100%;padding:10px;border:1.5px solid var(--border);border-radius:8px;font-size:14px;background:#fff;margin-bottom:8px"></select>
     <button class="btn-primary" style="width:100%" onclick="saveGame()">保存</button>
     <button class="mini-btn" id="gCancelBtn" style="width:100%;margin-top:8px;display:none" onclick="cancelEditGame()">編集をやめる</button>
   </div>
@@ -444,8 +455,9 @@
    ========================================================================= */
 
 // --- 投稿文ストック: Claudeがチャットで作成した投稿文をここに追加する ---
-// 形式: { id:"p_YYMMDD_連番", date:"YYYY-MM-DD", team:"sh"|"aka",
+// 形式: { id:"p_YYMMDD_連番", date:"YYYY-MM-DD", team:チームID("sh"|"aka"|追加チームのid),
 //         player:"選手名", platform:"TikTok"等, title:"短い見出し", body:"投稿文全文" }
+// ※追加チームはユーザーのlocalStorage側にあるため、投稿文に使うチームIDはユーザーに確認する
 const SEED_POSTS = [
 ];
 
@@ -474,12 +486,65 @@ const SEED_TEMPLATES = [
 
 /* ========================= localStorage ========================= */
 const LS_KEY = "ouenka_dashboard_v1";
-let store = { players: [], postState: {}, gameOverrides: {}, customGames: [], memos: [], checks: {} };
+let store = { players: [], postState: {}, gameOverrides: {}, customGames: [], memos: [], checks: {}, customTeams: [] };
 try {
   const raw = localStorage.getItem(LS_KEY);
   if (raw) store = Object.assign(store, JSON.parse(raw));
 } catch (e) {}
 function save() { localStorage.setItem(LS_KEY, JSON.stringify(store)); }
+
+/* ========================= チーム ========================= */
+// 既定2チーム。追加チームは「チーム管理」からlocalStorageに保存される
+const SEED_TEAMS = [
+  { id: "sh",  name: "シーホース三河", short: "SH", color: "#0f3d8c" },
+  { id: "aka", name: "暁ジャパン",     short: "暁", color: "#c8102e" }
+];
+function allTeams() { return SEED_TEAMS.concat(store.customTeams || []); }
+function getTeam(id) {
+  return allTeams().find(t => t.id === id) || { id, name: "不明", short: "?", color: "#9aa3ad" };
+}
+function badgeHtml(teamId) {
+  const t = getTeam(teamId);
+  return `<span class="badge" style="background:${t.color}">${esc(t.short)}</span>`;
+}
+function renderTeamSelects() {
+  const opts = allTeams().map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  ["newTeam", "gTeam"].forEach(id => {
+    const sel = document.getElementById(id);
+    const cur = sel.value;
+    sel.innerHTML = opts;
+    if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+  });
+}
+function renderTeamList() {
+  document.getElementById("teamList").innerHTML = allTeams().map(t => {
+    const custom = (store.customTeams || []).some(c => c.id === t.id);
+    return `<div class="team-row">
+      <span class="badge" style="background:${t.color}">${esc(t.short)}</span>
+      <span style="flex:1">${esc(t.name)}</span>
+      ${custom ? `<button class="del-btn" onclick="delTeam('${t.id}')">✕</button>` : '<span class="hint">既定</span>'}
+    </div>`;
+  }).join("");
+}
+function addTeam() {
+  const name = document.getElementById("newTeamName").value.trim();
+  const short = document.getElementById("newTeamShort").value.trim() || name.slice(0, 2);
+  const color = document.getElementById("newTeamColor").value;
+  if (!name) { toast("チーム名を入れてください"); return; }
+  store.customTeams = store.customTeams || [];
+  store.customTeams.push({ id: "t" + Date.now(), name, short, color });
+  document.getElementById("newTeamName").value = "";
+  document.getElementById("newTeamShort").value = "";
+  save(); renderTeamList(); renderTeamSelects(); toast("チームを追加しました");
+}
+function delTeam(id) {
+  const usedByPlayer = store.players.some(p => p.team === id);
+  const usedByGame = allGames().some(g => (g.team || (g.aka ? "aka" : "sh")) === id);
+  if (usedByPlayer || usedByGame) { toast("このチームを使っている選手・予定があります"); return; }
+  if (!confirm("このチームを削除しますか？")) return;
+  store.customTeams = store.customTeams.filter(t => t.id !== id);
+  save(); renderTeamList(); renderTeamSelects();
+}
 
 /* ========================= 共通 ========================= */
 function esc(s) {
@@ -497,8 +562,10 @@ function copyText(text, btn, doneLabel) {
     toast("コピーしました");
     if (btn) {
       const orig = btn.textContent;
-      btn.classList.add("copied"); btn.textContent = doneLabel || "✓ コピー済";
-      setTimeout(() => { btn.classList.remove("copied"); btn.textContent = orig; }, 1500);
+      const origBg = btn.style.background;
+      btn.classList.add("copied"); btn.style.background = "var(--green)";
+      btn.textContent = doneLabel || "✓ コピー済";
+      setTimeout(() => { btn.classList.remove("copied"); btn.style.background = origBg; btn.textContent = orig; }, 1500);
     }
   };
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -533,7 +600,7 @@ function renderMatrix() {
   }
   box.innerHTML = store.players.map((p, i) => `
     <div class="matrix-row">
-      <div class="pname"><span class="badge ${p.team}">${p.team === "aka" ? "暁" : "SH"}</span>${esc(p.name)}</div>
+      <div class="pname">${badgeHtml(p.team)}${esc(p.name)}</div>
       ${PLATFORMS.map(pl => `<button class="st" data-s="${p.st[pl]}" onclick="cycleStatus(${i},'${pl}')">${["未","予約","済"][p.st[pl]]}</button>`).join("")}
       <button class="del-btn" onclick="delPlayer(${i})">✕</button>
     </div>`).join("");
@@ -579,16 +646,19 @@ function renderGames() {
   const box = document.getElementById("gameList");
   const games = allGames();
   if (!games.length) { box.innerHTML = '<div class="empty">予定がありません</div>'; return; }
-  box.innerHTML = games.map(g => `
-    <div class="game ${g.aka ? "aka-game" : ""}">
-      <div class="g-date">${esc(g.date)} ${g.aka ? '<span class="badge aka">暁</span>' : '<span class="badge sh">SH</span>'}</div>
+  box.innerHTML = games.map(g => {
+    const t = getTeam(g.team || (g.aka ? "aka" : "sh"));
+    return `
+    <div class="game">
+      <div class="g-date" style="color:${t.color}">${esc(g.date)} <span class="badge" style="background:${t.color}">${esc(t.short)}</span></div>
       <div class="g-event">${esc(g.event)}</div>
       <div class="g-action">${esc(g.action)}</div>
       <div class="g-btns">
         <button class="mini-btn" onclick="editGame('${g.id}')">編集</button>
         <button class="mini-btn" onclick="delGame('${g.id}')">削除</button>
       </div>
-    </div>`).join("");
+    </div>`;
+  }).join("");
 }
 function editGame(id) {
   const g = allGames().find(x => x.id === id);
@@ -597,7 +667,7 @@ function editGame(id) {
   document.getElementById("gDate").value = g.date;
   document.getElementById("gEvent").value = g.event;
   document.getElementById("gAction").value = g.action;
-  document.getElementById("gAka").checked = !!g.aka;
+  document.getElementById("gTeam").value = g.team || (g.aka ? "aka" : "sh");
   document.getElementById("gFormTitle").textContent = "予定を編集";
   document.getElementById("gCancelBtn").style.display = "block";
   document.getElementById("gDate").scrollIntoView({ behavior: "smooth", block: "center" });
@@ -605,7 +675,7 @@ function editGame(id) {
 function cancelEditGame() {
   editingGameId = null;
   ["gDate","gEvent","gAction"].forEach(id => document.getElementById(id).value = "");
-  document.getElementById("gAka").checked = false;
+  document.getElementById("gTeam").value = "sh";
   document.getElementById("gFormTitle").textContent = "予定を追加";
   document.getElementById("gCancelBtn").style.display = "none";
 }
@@ -613,17 +683,17 @@ function saveGame() {
   const date = document.getElementById("gDate").value.trim();
   const event = document.getElementById("gEvent").value.trim();
   const action = document.getElementById("gAction").value.trim();
-  const aka = document.getElementById("gAka").checked;
+  const team = document.getElementById("gTeam").value;
   if (!date || !event) { toast("日程とイベントは必須です"); return; }
   if (editingGameId) {
     if (SEED_GAMES.some(g => g.id === editingGameId)) {
-      store.gameOverrides[editingGameId] = { date, event, action, aka };
+      store.gameOverrides[editingGameId] = { date, event, action, team };
     } else {
       const c = store.customGames.find(g => g.id === editingGameId);
-      if (c) Object.assign(c, { date, event, action, aka });
+      if (c) Object.assign(c, { date, event, action, team });
     }
   } else {
-    store.customGames.push({ id: "c" + Date.now(), date, event, action, aka });
+    store.customGames.push({ id: "c" + Date.now(), date, event, action, team });
   }
   save(); renderGames(); cancelEditGame(); toast("保存しました");
 }
@@ -650,16 +720,17 @@ function renderPosts() {
   }
   box.innerHTML = posts.map(p => {
     const st = store.postState[p.id] || {};
+    const tm = getTeam(p.team);
     return `
     <div class="post-card ${st.used ? "used" : ""}">
       <div class="p-top">
-        <span class="p-title"><span class="badge ${p.team}">${p.team === "aka" ? "暁" : "SH"}</span> ${esc(p.title)}</span>
+        <span class="p-title">${badgeHtml(p.team)} ${esc(p.title)}</span>
         <span class="p-date">${esc(p.date)}</span>
       </div>
-      <div class="p-plat">${esc(p.platform)}${p.player ? "｜" + esc(p.player) : ""}</div>
+      <div class="p-plat" style="color:${tm.color}">${esc(p.platform)}${p.player ? "｜" + esc(p.player) : ""}</div>
       <pre>${esc(p.body)}</pre>
       <div class="p-btns">
-        <button class="copy-btn ${p.team === "aka" ? "aka" : ""}" onclick="copyPost('${p.id}', this)">📋 コピー</button>
+        <button class="copy-btn" style="background:${tm.color}" onclick="copyPost('${p.id}', this)">📋 コピー</button>
         <button class="toggle-used" onclick="toggleUsed('${p.id}')">${st.used ? "未使用に戻す" : "使用済にする"}</button>
       </div>
     </div>`;
@@ -678,9 +749,9 @@ function toggleUsed(id) {
 function renderTemplates() {
   document.getElementById("tplList").innerHTML = SEED_TEMPLATES.map(t => `
     <div class="tpl-block">
-      <h3><span class="badge ${t.team}">${t.team === "aka" ? "暁" : "SH"}</span> ${esc(t.title)}</h3>
+      <h3>${badgeHtml(t.team)} ${esc(t.title)}</h3>
       <pre>${esc(t.body)}</pre>
-      <button class="copy-btn ${t.team === "aka" ? "aka" : ""}" onclick="copyTpl('${t.id}', this)">📋 ワンタップコピー</button>
+      <button class="copy-btn" style="background:${getTeam(t.team).color}" onclick="copyTpl('${t.id}', this)">📋 ワンタップコピー</button>
     </div>`).join("");
 }
 function copyTpl(id, btn) {
@@ -865,6 +936,7 @@ function delMemo(i) {
 }
 
 /* ========================= init ========================= */
+renderTeamSelects(); renderTeamList();
 renderMatrix(); renderGames(); renderPosts(); renderTemplates(); renderMemos();
 renderProdTemplates(); renderChecklist("capcut"); renderChecklist("qa");
 </script>
