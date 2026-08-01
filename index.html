@@ -167,7 +167,7 @@
       <div class="stat"><div class="k">利益率</div><div class="v plain" id="sMargin">—</div></div>
       <div class="stat"><div class="k">入札上限額</div><div class="v" id="sMaxBid">—</div></div>
     </div>
-    <div class="cap">基準:仕入れ総額 ÷ 想定売価 ≦ 20%(実績19件から設定)。入札上限=想定売価×20%−送料類。</div>
+    <div class="cap">基準:①コスト比率(仕入れ総額÷想定売価)≦20%(実績19件から設定) <b>または</b> ②利益率≧50% のどちらかを満たせばGO。入札上限=その条件を満たす仕入れ総額の上限。</div>
   </div>
 
   <div class="card">
@@ -416,6 +416,15 @@ function parsePrices(t){
   }
   return out;
 }
+// 入札上限(仕入れ総額の上限)= ①コスト比率20%以下 か ②利益率50%以上 のどちらかを満たせる最大額
+function maxBidFor(price,ship,fee){
+  return Math.max(price*0.20, price*(1-fee/100-0.50)-ship);
+}
+function currentShipFee(){
+  var ship=parseFloat(document.getElementById('ship').value)||0;
+  var fee=parseFloat(document.getElementById('fee').value); if(isNaN(fee))fee=10;
+  return {ship:ship,fee:fee};
+}
 function quantile(s,q){var pos=(s.length-1)*q,b=Math.floor(pos),r=pos-b;return s[b+1]!==undefined?s[b]+r*(s[b+1]-s[b]):s[b];}
 function median(a){var s=a.slice().sort(function(x,y){return x-y;});var m=Math.floor(s.length/2);return s.length%2?s[m]:Math.round((s[m-1]+s[m])/2);}
 function removeOutliers(prices){
@@ -447,8 +456,9 @@ document.getElementById('scanBtn').addEventListener('click',function(){
   document.getElementById('scMedian').textContent=yen(med);
   document.getElementById('scBand').textContent=yen(q1)+'〜'+yen(q3);
   document.getElementById('scQ1').textContent=yen(q1);
-  document.getElementById('scMaxBid').textContent=yen(med*0.20);
-  document.getElementById('scMaxBidC').textContent=yen(q1*0.20);
+  var sf=currentShipFee();
+  document.getElementById('scMaxBid').textContent=yen(maxBidFor(med,sf.ship,sf.fee));
+  document.getElementById('scMaxBidC').textContent=yen(maxBidFor(q1,sf.ship,sf.fee));
   box.classList.add('show');
 
   var warns=[];
@@ -482,9 +492,12 @@ document.getElementById('judgeBtn').addEventListener('click', function(){
   var feeAmt=price*fee/100;
   var profit=price-feeAmt-ship-cost;
   var margin=profit/price*100;
-  var maxBid=price*0.20; // 20%ルールの上限仕入れ総額
+  // 合格ルートは2つ: ①コスト比率20%以下 ②利益率50%以上
+  var maxBid=maxBidFor(price,ship,fee);
 
-  var pass = ratio<=20 && profit>0;
+  var passRatio = ratio<=20 && profit>0;
+  var passMargin = margin>=50 && profit>0;
+  var pass = passRatio || passMargin;
   var board=document.getElementById('board');board.classList.add('show');
   var v=document.getElementById('verdict'), vs=document.getElementById('verdictSub');
   if(cost===0){
@@ -492,14 +505,18 @@ document.getElementById('judgeBtn').addEventListener('click', function(){
     vs.textContent='この金額(送料込み)までなら勝負できます';
   }else if(pass){
     v.textContent='GO!';v.className='verdict go';
-    vs.textContent='20%ルール合格。入札・仕入れOK';
+    if(passRatio&&passMargin) vs.textContent='20%ルール・利益率50%とも合格。仕入れOK';
+    else if(passRatio)        vs.textContent='20%ルール合格。入札・仕入れOK';
+    else                      vs.textContent='利益率50%以上で合格(コスト比率は20%超)';
   }else{
     v.textContent='見送り';v.className='verdict stop';
-    vs.textContent= ratio>20 ? 'コスト比率が20%を超えています' : '利益が出ません(送料・手数料負け)';
+    vs.textContent= profit<=0 ? '利益が出ません(送料・手数料負け)' : 'コスト比率20%超、かつ利益率50%未満です';
   }
-  document.getElementById('sRatio').textContent = cost>0 ? ratio.toFixed(1)+'%' : '—';
+  // 表示は「合格ラインをまたぐ四捨五入」を避ける(例:49.75%が50%と出て見送り、を防ぐ)
+  // コスト比率は切り上げ、利益率は切り捨て → 表示どおりに判定が読める
+  document.getElementById('sRatio').textContent = cost>0 ? (Math.ceil(ratio*10)/10).toFixed(1)+'%' : '—';
   document.getElementById('sProfit').textContent = cost>0 ? yen(profit) : '—';
-  document.getElementById('sMargin').textContent = cost>0 ? margin.toFixed(0)+'%' : '—';
+  document.getElementById('sMargin').textContent = cost>0 ? Math.floor(margin)+'%' : '—';
   document.getElementById('sMaxBid').textContent = yen(maxBid);
   board.scrollIntoView({behavior:'smooth',block:'start'});
 });
